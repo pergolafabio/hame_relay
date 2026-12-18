@@ -57,11 +57,10 @@ flowchart LR
 
 ---
 
-## Cloud Certificates Setup
+## Cloud Certificates
 
-Just like upstream [tomquist/hame-relay](https://github.com/tomquist/hame-relay), the Hame/Marstek cloud endpoints require mTLS client certificates and broker URLs that are **not committed to this public repository**.
-
-Place your certificate files in `<ha_config>/hame_relay/certs/` (this path persists across HACS updates) — or specify a custom folder in the integration's **Options**:
+- **HACS / GitHub Release installs (Recommended):** Ready to use out of the box — `hame_relay.zip` bundles the required cloud connection files automatically at release time (injected from GitHub Actions Secrets, never committed to Git).
+- **Manual / source installs:** Place your certificate files in `<ha_config>/hame_relay/certs/` (persists across updates) or specify a custom folder in the integration's **Options**:
 
 ```text
 <ha_config>/hame_relay/certs/
