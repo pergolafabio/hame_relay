@@ -1,0 +1,46 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Hame / Marstek Cloud",
+        "description": "Sign in with your Hame/Marstek account to automatically discover and control your storage systems, smart meters, and micro inverters — no local MQTT broker required.",
+        "data": {
+          "username": "Hame / Marstek Account Email",
+          "password": "Password",
+          "polling_interval": "Polling interval (seconds)",
+          "poll_cell_data": "Poll individual battery cell / BMS data"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Hame / Marstek Account",
+        "description": "Please enter the updated password for {username}.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Invalid email or password.",
+      "cannot_connect": "Unable to reach the Hame Cloud API. Check your internet connection and try again.",
+      "no_devices": "No devices were found in this Hame/Marstek account.",
+      "unknown": "An unexpected error occurred."
+    },
+    "abort": {
+      "already_configured": "This Hame/Marstek account is already configured.",
+      "reauth_successful": "Re-authentication was successful."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Hame Relay Options",
+        "data": {
+          "polling_interval": "Polling interval (seconds)",
+          "allowed_consecutive_timeouts": "Consecutive missed polls before marking offline",
+          "poll_cell_data": "Poll individual battery cell / BMS data",
+          "certs_dir": "Custom certificates directory (optional)"
+        }
+      }
+    }
+  }
+}
