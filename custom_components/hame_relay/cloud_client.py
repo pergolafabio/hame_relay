@@ -88,7 +88,12 @@ def load_brokers(
     if not brokers_json_path.is_file():
         raise BrokerConfigError(f"brokers.json not found at {brokers_json_path}")
 
-    raw_data = json.loads(brokers_json_path.read_text(encoding="utf-8"))
+    try:
+        raw_data = json.loads(brokers_json_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as err:
+        raise BrokerConfigError(f"Failed to read {brokers_json_path}: {err}") from err
+    if not isinstance(raw_data, dict):
+        raise BrokerConfigError(f"Invalid brokers.json format at {brokers_json_path}")
     search_dirs: list[Path] = []
     if extra_certs_dirs:
         search_dirs.extend(extra_certs_dirs)
@@ -164,19 +169,26 @@ def resolve_device_routing(
             raise BrokerConfigError(
                 f"Broker '{broker_id}' missing topic_encryption_key for AstraMeter device {device.device_id}"
             )
-        remote_id = calculate_new_version_topic_id(
-            bytes.fromhex(broker.topic_encryption_key), device.mac
-        )
+        remote_id = _encrypt_topic_id(broker_id, broker.topic_encryption_key, device.mac)
     elif salt_topic_id and salt_topic_id.id:
         remote_id = salt_topic_id.id
     elif broker.topic_encryption_key:
-        remote_id = calculate_new_version_topic_id(
-            bytes.fromhex(broker.topic_encryption_key), device.mac
-        )
+        remote_id = _encrypt_topic_id(broker_id, broker.topic_encryption_key, device.mac)
     else:
         remote_id = device.device_id
 
     return broker_id, remote_id
+
+
+def _encrypt_topic_id(broker_id: str, key_hex: str, mac: str) -> str:
+    """Validate hex encryption key and derive AES-128-CBC topic ID."""
+    try:
+        key_bytes = bytes.fromhex(key_hex)
+        return calculate_new_version_topic_id(key_bytes, mac)
+    except ValueError as err:
+        raise BrokerConfigError(
+            f"Invalid topic_encryption_key for broker '{broker_id}': {err}"
+        ) from err
 
 
 def limit_to_subscribable(
@@ -196,11 +208,13 @@ class _BrokerConnection:
         devices: list[CloudDeviceInfo],
         loop: asyncio.AbstractEventLoop,
         on_device_message: Callable[[CloudDeviceInfo, str], None],
+        on_connection_change: Callable[[str, bool], None] | None = None,
     ) -> None:
         self._broker = broker
         self._devices = devices
         self._loop = loop
         self._on_device_message = on_device_message
+        self._on_connection_change = on_connection_change
         self._connected = False
         self._temp_dir: tempfile.TemporaryDirectory[str] | None = None
         self._client: mqtt.Client | None = None
@@ -225,40 +239,54 @@ class _BrokerConnection:
         port = parsed.port or (8883 if parsed.scheme in ("mqtts", "ssl", "tls") else 1883)
 
         self._temp_dir = tempfile.TemporaryDirectory(prefix="hame_relay_tls_")
-        temp_path = Path(self._temp_dir.name)
-        ca_file = temp_path / "ca.crt"
-        cert_file = temp_path / "client.crt"
-        key_file = temp_path / "client.key"
-        ca_file.write_text(self._broker.ca_pem, encoding="utf-8")
-        cert_file.write_text(self._broker.cert_pem, encoding="utf-8")
-        key_file.write_text(self._broker.key_pem, encoding="utf-8")
+        try:
+            temp_path = Path(self._temp_dir.name)
+            ca_file = temp_path / "ca.crt"
+            cert_file = temp_path / "client.crt"
+            key_file = temp_path / "client.key"
+            ca_file.write_text(self._broker.ca_pem, encoding="utf-8")
+            cert_file.write_text(self._broker.cert_pem, encoding="utf-8")
+            key_file.write_text(self._broker.key_pem, encoding="utf-8")
 
-        client = mqtt.Client(
-            callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
-            client_id=client_id,
-            protocol=mqtt.MQTTv311,
-        )
-        client.tls_set(
-            ca_certs=str(ca_file),
-            certfile=str(cert_file),
-            keyfile=str(key_file),
-            tls_version=ssl.PROTOCOL_TLS_CLIENT,
-        )
-        client.reconnect_delay_set(min_delay=2, max_delay=60)
-        client.on_connect = self._handle_connect
-        client.on_disconnect = self._handle_disconnect
-        client.on_message = self._handle_message
+            client = mqtt.Client(
+                callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
+                client_id=client_id,
+                protocol=mqtt.MQTTv311,
+            )
+            client.tls_set(
+                ca_certs=str(ca_file),
+                certfile=str(cert_file),
+                keyfile=str(key_file),
+                tls_version=ssl.PROTOCOL_TLS_CLIENT,
+            )
+            client.reconnect_delay_set(min_delay=2, max_delay=60)
+            client.on_connect = self._handle_connect
+            client.on_disconnect = self._handle_disconnect
+            client.on_message = self._handle_message
 
-        self._client = client
-        _LOGGER.info(
-            "[%s] Connecting to Hame cloud broker (%s:%s) for %d device(s)",
-            self._broker.broker_id,
-            host,
-            port,
-            len(self._devices),
-        )
-        client.connect_async(host, port, keepalive=CLOUD_KEEPALIVE)
-        client.loop_start()
+            self._client = client
+            _LOGGER.info(
+                "[%s] Connecting to Hame cloud broker (%s:%s) for %d device(s)",
+                self._broker.broker_id,
+                host,
+                port,
+                len(self._devices),
+            )
+            client.connect_async(host, port, keepalive=CLOUD_KEEPALIVE)
+            client.loop_start()
+        except (ssl.SSLError, OSError, ValueError) as err:
+            self._temp_dir.cleanup()
+            self._temp_dir = None
+            self._client = None
+            raise BrokerConfigError(
+                f"[{self._broker.broker_id}] Failed to initialize mTLS client: {err}"
+            ) from err
+
+    def _notify_connection_change(self, connected: bool) -> None:
+        if self._on_connection_change is not None:
+            self._loop.call_soon_threadsafe(
+                self._on_connection_change, self._broker.broker_id, connected
+            )
 
     def _handle_connect(self, client, userdata, flags, reason_code, properties=None) -> None:
         if reason_code == 0:
@@ -268,13 +296,20 @@ class _BrokerConnection:
             # Respect broker's 8-topic-per-SUBSCRIBE-packet limit!
             for i in range(0, len(topics), MAX_TOPICS_PER_SUBSCRIBE):
                 batch = [(t, 0) for t in topics[i : i + MAX_TOPICS_PER_SUBSCRIBE]]
-                client.subscribe(batch)
+                rc, _ = client.subscribe(batch)
+                if rc != mqtt.MQTT_ERR_SUCCESS:
+                    _LOGGER.warning(
+                        "[%s] Subscribe batch failed with rc=%s",
+                        self._broker.broker_id,
+                        rc,
+                    )
             _LOGGER.debug(
                 "[%s] Subscribed to %d device topic(s) in batches of %d",
                 self._broker.broker_id,
                 len(topics),
                 MAX_TOPICS_PER_SUBSCRIBE,
             )
+            self._notify_connection_change(True)
         else:
             self._connected = False
             _LOGGER.error(
@@ -282,8 +317,10 @@ class _BrokerConnection:
                 self._broker.broker_id,
                 reason_code,
             )
+            self._notify_connection_change(False)
 
     def _handle_disconnect(self, client, userdata, disconnect_flags, reason_code, properties=None) -> None:
+        was_connected = self._connected
         self._connected = False
         if reason_code != 0:
             _LOGGER.warning(
@@ -291,6 +328,8 @@ class _BrokerConnection:
                 self._broker.broker_id,
                 reason_code,
             )
+        if was_connected:
+            self._notify_connection_change(False)
 
     def _handle_message(self, client, userdata, msg: mqtt.MQTTMessage) -> None:
         device = self._topic_to_device.get(msg.topic)
@@ -312,8 +351,25 @@ class _BrokerConnection:
             )
             return False
         topic = f"{self._broker.topic_prefix}{device.device_type}/App/{device.remote_id}/ctrl"
-        info = self._client.publish(topic, payload.encode("utf-8"), qos=0)
-        return info.rc == mqtt.MQTT_ERR_SUCCESS
+        try:
+            info = self._client.publish(topic, payload.encode("utf-8"), qos=0)
+        except (ValueError, OSError) as err:
+            _LOGGER.warning(
+                "[%s] Failed to publish command to %s: %s",
+                self._broker.broker_id,
+                device.device_key,
+                err,
+            )
+            return False
+        if info.rc != mqtt.MQTT_ERR_SUCCESS:
+            _LOGGER.warning(
+                "[%s] Publish to %s returned MQTT error code %s",
+                self._broker.broker_id,
+                device.device_key,
+                info.rc,
+            )
+            return False
+        return True
 
     def stop(self) -> None:
         """Disconnect and clean up temporary certificate files."""
@@ -340,6 +396,7 @@ class HameCloudClient:
         loop: asyncio.AbstractEventLoop,
         on_device_message: Callable[[CloudDeviceInfo, str], None],
         default_broker_id: str = DEFAULT_BROKER_ID,
+        on_connection_change: Callable[[str, bool], None] | None = None,
     ) -> None:
         self._brokers = brokers
         self._loop = loop
@@ -379,6 +436,7 @@ class HameCloudClient:
                 devices=subscribable,
                 loop=loop,
                 on_device_message=on_device_message,
+                on_connection_change=on_connection_change,
             )
 
     @property

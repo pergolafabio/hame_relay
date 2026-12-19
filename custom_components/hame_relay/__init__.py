@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
@@ -22,7 +23,7 @@ from .const import (
     PLATFORMS,
 )
 from .coordinator import HameRelayCoordinator
-from .hame_api import HameApi, HameApiError, HameAuthError
+from .hame_api import HameApi, HameApiError, HameAuthError, redact_secrets
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -80,9 +81,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         devices = await api.fetch_devices(username, password)
     except HameAuthError as err:
-        raise ConfigEntryAuthFailed(str(err)) from err
-    except HameApiError as err:
-        raise ConfigEntryNotReady(f"Hame API error: {err}") from err
+        raise ConfigEntryAuthFailed(redact_secrets(str(err))) from err
+    except (HameApiError, aiohttp.ClientError, TimeoutError, OSError, ValueError) as err:
+        raise ConfigEntryNotReady(f"Hame API error: {redact_secrets(str(err))}") from err
 
     if not devices:
         raise ConfigEntryNotReady("No devices found in your Hame account")
@@ -92,12 +93,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except BrokerConfigError as err:
         raise ConfigEntryNotReady(str(err)) from err
 
-    await coordinator.async_start()
+    if not coordinator.devices:
+        raise ConfigEntryNotReady(
+            "No supported Hame/Marstek devices found in your account"
+        )
 
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
-    entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
+    try:
+        await coordinator.async_start()
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+        entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BrokerConfigError as err:
+        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+        await coordinator.async_stop()
+        raise ConfigEntryNotReady(str(err)) from err
+    except Exception:
+        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+        await coordinator.async_stop()
+        raise
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    _LOGGER.info(
+        "Hame Relay initialized with %d active device(s) (%d ignored)",
+        len(coordinator.devices),
+        len(coordinator.cloud_client.ignored_devices),
+    )
     return True
 
 

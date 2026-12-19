@@ -30,16 +30,19 @@ async def async_get_config_entry_diagnostics(
     """Return diagnostics for a config entry with sensitive fields redacted."""
     coordinator: HameRelayCoordinator = hass.data[DOMAIN][entry.entry_id]
 
-    devices_info = {}
+    devices_info: list[dict[str, Any]] = []
     for key, dev in coordinator.devices.items():
-        devices_info[dev.device_type] = {
-            "name": dev.name,
-            "type": dev.device_type,
-            "version": dev.version_text or str(dev.version),
-            "broker_id": dev.broker_id,
-            "available": coordinator.is_device_available(key),
-            "state": coordinator.get_device_state(key),
-        }
+        devices_info.append(
+            {
+                "name": dev.name,
+                "type": dev.device_type,
+                "mac": dev.mac,
+                "version": dev.version_text or str(dev.version),
+                "broker_id": dev.broker_id,
+                "available": coordinator.is_device_available(key),
+                "state": coordinator.get_device_state(key),
+            }
+        )
 
     return async_redact_data(
         {

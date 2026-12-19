@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
 import sys
 import types
 from pathlib import Path
+from typing import Any, Self
+
+import pytest
 
 _PKG_DIR = Path(__file__).resolve().parents[1] / "custom_components" / "hame_relay"
 
@@ -135,3 +139,112 @@ def test_limit_to_subscribable():
     sub, ignored = cloud_client.limit_to_subscribable(items, max_subs=50)
     assert len(sub) == 50
     assert len(ignored) == 10
+
+
+def test_load_brokers_invalid_json_raises(tmp_path: Path):
+    bad_json = tmp_path / "brokers.json"
+    bad_json.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(cloud_client.BrokerConfigError):
+        cloud_client.load_brokers(bad_json)
+
+
+def test_resolve_routing_invalid_encryption_key_raises():
+    broker = cloud_client.BrokerConfig(
+        broker_id="hame-2025",
+        url="mqtts://broker2025.example.com:8883",
+        ca_pem="CA",
+        cert_pem="CERT",
+        key_pem="KEY",
+        topic_prefix="marstek_energy/",
+        client_id_prefix="mst_",
+        topic_encryption_key="not-valid-hex",
+    )
+    dev = hame_api.CloudDeviceInfo(
+        device_id="0123456789abcdef01234567",
+        name="Venus",
+        mac="112233445566",
+        device_type="HMG-50",
+        version=153.0,
+        version_text="153",
+    )
+    with pytest.raises(cloud_client.BrokerConfigError, match="Invalid topic_encryption_key"):
+        cloud_client.resolve_device_routing(dev, {"hame-2025": broker})
+
+
+def test_broker_connection_invalid_pem_cleans_up_temp_dir():
+    broker = cloud_client.BrokerConfig(
+        broker_id="hame-2024",
+        url="mqtts://broker2024.example.com:8883",
+        ca_pem="NOT_A_VALID_CA_PEM",
+        cert_pem="NOT_A_VALID_CERT",
+        key_pem="NOT_A_VALID_KEY",
+        topic_prefix="hame_energy/",
+        client_id_prefix="hm_",
+    )
+    loop = asyncio.new_event_loop()
+    try:
+        conn = cloud_client._BrokerConnection(
+            broker=broker,
+            devices=[],
+            loop=loop,
+            on_device_message=lambda d, p: None,
+        )
+        with pytest.raises(cloud_client.BrokerConfigError, match="Failed to initialize mTLS"):
+            conn.start()
+        assert conn._temp_dir is None
+        assert conn._client is None
+    finally:
+        loop.close()
+
+
+class _FakeApiResponse:
+    def __init__(self, status: int = 200, json_data: Any = None, reason: str = "OK") -> None:
+        self.status = status
+        self.reason = reason
+        self._json_data = json_data
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    async def json(self, content_type=None) -> Any:
+        return self._json_data
+
+
+class _FakeApiSession:
+    def __init__(self, response: _FakeApiResponse) -> None:
+        self._response = response
+
+    def get(self, url: str, **kwargs: Any) -> _FakeApiResponse:
+        return self._response
+
+
+def test_hame_api_auth_error_and_non_dict_response():
+    api_bad_pw = hame_api.HameApi(
+        _FakeApiSession(_FakeApiResponse(json_data={"code": 4, "msg": "wrong pwd"}))
+    )
+    with pytest.raises(hame_api.HameAuthError):
+        asyncio.run(api_bad_pw.fetch_device_token("user@example.com", "bad"))
+
+    api_non_dict = hame_api.HameApi(
+        _FakeApiSession(_FakeApiResponse(json_data=["unexpected", "list"]))
+    )
+    with pytest.raises(hame_api.HameApiError, match="non-object JSON"):
+        asyncio.run(api_non_dict.fetch_device_token("user@example.com", "pw"))
+
+
+def test_json_metadata_files_are_valid_and_synced():
+    root = Path(__file__).resolve().parents[1]
+    comp = root / "custom_components" / "hame_relay"
+    manifest = json.loads((comp / "manifest.json").read_text(encoding="utf-8"))
+    strings = json.loads((comp / "strings.json").read_text(encoding="utf-8"))
+    en = json.loads((comp / "translations" / "en.json").read_text(encoding="utf-8"))
+    brokers = json.loads((comp / "brokers.json").read_text(encoding="utf-8"))
+    hacs = json.loads((root / "hacs.json").read_text(encoding="utf-8"))
+
+    assert manifest["domain"] == "hame_relay"
+    assert strings == en
+    assert "hame-2024" in brokers and "hame-2025" in brokers
+    assert hacs["zip_release"] is True

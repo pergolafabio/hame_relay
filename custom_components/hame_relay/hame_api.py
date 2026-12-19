@@ -179,6 +179,11 @@ class HameApi:
                     )
                 data = await resp.json(content_type=None)
 
+            if not isinstance(data, dict):
+                raise HameApiError(
+                    f"Unexpected non-object JSON response from token endpoint: {type(data).__name__}"
+                )
+
             code = str(data.get("code", ""))
             msg = str(data.get("msg", ""))
             if code == "4":
@@ -211,6 +216,11 @@ class HameApi:
                         f"HTTP {resp.status}: {resp.reason}", resp.status
                     )
                 data = await resp.json(content_type=None)
+
+            if not isinstance(data, dict):
+                raise HameApiError(
+                    f"Unexpected non-object JSON response from device list: {type(data).__name__}"
+                )
 
             if data.get("code") != 1:
                 raise HameApiError(
@@ -245,7 +255,9 @@ class HameApi:
                     return None
                 body = await resp.json(content_type=None)
 
-            if body.get("code") != 1 or not isinstance(body.get("data"), dict):
+            if not isinstance(body, dict) or body.get("code") != 1 or not isinstance(
+                body.get("data"), dict
+            ):
                 return None
 
             raw = body["data"]

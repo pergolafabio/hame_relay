@@ -10,6 +10,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .cloud_client import BrokerConfig, HameCloudClient
@@ -85,6 +86,7 @@ class HameRelayCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self.families: dict[str, DeviceFamily] = {}
         self._states: dict[str, dict[str, Any]] = {}
         self._last_seen: dict[str, float] = {}
+        self._has_polled: set[str] = set()
         self._missed_polls: dict[str, int] = {}
         self._last_msg_poll: dict[tuple[str, str], float] = {}
         self._monotonic_below_count: dict[tuple[str, str], int] = {}
@@ -115,6 +117,7 @@ class HameRelayCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             loop=hass.loop,
             on_device_message=self._handle_device_message,
             default_broker_id=default_broker_id,
+            on_connection_change=self._handle_connection_change,
         )
 
         for dev in self.cloud_client.active_devices:
@@ -132,13 +135,28 @@ class HameRelayCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
 
     async def async_start(self) -> None:
         """Start cloud broker connections and trigger initial poll."""
+        if not self.devices:
+            _LOGGER.warning("No supported Hame/Marstek devices found to monitor")
+            return
         await self.hass.async_add_executor_job(self.cloud_client.start)
         # Wait briefly for TLS handshake before first poll
         for _ in range(20):
             if self.cloud_client.is_connected:
                 break
             await asyncio.sleep(0.25)
+        if not self.cloud_client.is_connected:
+            _LOGGER.warning(
+                "Hame cloud broker not yet connected after initial 5s wait; "
+                "will continue reconnecting in the background"
+            )
         await self._poll_all_devices()
+
+    def _handle_connection_change(self, broker_id: str, connected: bool) -> None:
+        """Refresh entity availability immediately when broker connection state changes."""
+        _LOGGER.debug(
+            "[%s] Cloud connection state changed: connected=%s", broker_id, connected
+        )
+        self.async_set_updated_data(dict(self._states))
 
     async def async_stop(self) -> None:
         """Stop cloud broker connections and cancel pending tasks."""
@@ -207,29 +225,37 @@ class HameRelayCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         if family is None:
             return
 
-        values = parse_raw_payload(payload)
-        if not values:
-            return
+        try:
+            values = parse_raw_payload(payload)
+            if not values:
+                return
 
-        state = self._states.setdefault(key, {})
-        updated = False
+            state = self._states.setdefault(key, {})
+            updated = False
 
-        for msg_spec in family.messages:
-            if not msg_spec.is_message(values):
-                continue
+            for msg_spec in family.messages:
+                if not msg_spec.is_message(values):
+                    continue
 
-            parsed = parse_message_fields(values, msg_spec.fields)
-            guarded = self._apply_monotonic_guard(key, state, parsed, msg_spec.fields)
-            state.update(guarded)
-            state["last_update"] = datetime.now(UTC)
-            updated = True
+                parsed = parse_message_fields(values, msg_spec.fields)
+                guarded = self._apply_monotonic_guard(key, state, parsed, msg_spec.fields)
+                state.update(guarded)
+                state["last_update"] = datetime.now(UTC)
+                updated = True
 
-            if msg_spec.controls_availability:
-                self._last_seen[key] = time.monotonic()
-                self._missed_polls[key] = 0
+                if msg_spec.controls_availability:
+                    was_offline = self._missed_polls.get(key, 0) >= self.allowed_timeouts
+                    self._last_seen[key] = time.monotonic()
+                    self._missed_polls[key] = 0
+                    if was_offline:
+                        _LOGGER.info("Device %s (%s) is back online", device.name, key)
 
-        if updated:
-            self.async_set_updated_data(dict(self._states))
+            if updated:
+                self.async_set_updated_data(dict(self._states))
+        except Exception:
+            _LOGGER.exception(
+                "Error processing telemetry payload for %s: %.200s", key, payload
+            )
 
     async def _poll_all_devices(self) -> None:
         """Send poll payloads to every active device."""
@@ -238,10 +264,21 @@ class HameRelayCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             family = self.families[key]
             state = self._states.get(key, {})
 
-            # Track missed runtime replies for availability
-            last_seen = self._last_seen.get(key)
-            if last_seen is None or (now - last_seen) >= self.polling_interval:
-                self._missed_polls[key] = self._missed_polls.get(key, 0) + 1
+            # Track missed runtime replies for availability (only after first poll)
+            if key in self._has_polled:
+                last_seen = self._last_seen.get(key)
+                if last_seen is None or (now - last_seen) >= self.polling_interval:
+                    prev_missed = self._missed_polls.get(key, 0)
+                    new_missed = prev_missed + 1
+                    self._missed_polls[key] = new_missed
+                    if prev_missed < self.allowed_timeouts <= new_missed:
+                        _LOGGER.warning(
+                            "Device %s (%s) marked offline after %d consecutive missed polls",
+                            dev.name,
+                            key,
+                            new_missed,
+                        )
+            self._has_polled.add(key)
 
             for msg_spec in family.messages:
                 if msg_spec.is_cell_data and not self.poll_cell_data:
@@ -273,7 +310,19 @@ class HameRelayCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             return
 
         state = self._states.setdefault(device_key, {})
-        payload = spec.command_builder(value, state, dev.device_type)
+        try:
+            payload = spec.command_builder(value, state, dev.device_type)
+        except Exception as err:
+            _LOGGER.exception(
+                "Command builder failed for %s.%s (value=%r)",
+                device_key,
+                spec.key,
+                value,
+            )
+            raise HomeAssistantError(
+                f"Failed to build command for {spec.name}: {err}"
+            ) from err
+
         if not payload:
             _LOGGER.warning(
                 "Command builder for %s.%s returned no payload for value %r",
@@ -283,12 +332,20 @@ class HameRelayCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             )
             return
 
+        _LOGGER.debug("Sending cloud command to %s: %s", device_key, payload)
+        if not self.cloud_client.publish_command(dev, payload):
+            _LOGGER.warning(
+                "Could not send command '%s' to %s: Hame cloud broker is not connected",
+                spec.key,
+                device_key,
+            )
+            raise HomeAssistantError(
+                f"Cannot send '{spec.name}' to {dev.name}: Hame cloud broker is disconnected"
+            )
+
         if spec.optimistic_update is not None:
             state.update(spec.optimistic_update(value, state))
             self.async_set_updated_data(dict(self._states))
-
-        _LOGGER.debug("Sending cloud command to %s: %s", device_key, payload)
-        self.cloud_client.publish_command(dev, payload)
 
         # Schedule a quick follow-up runtime poll unless this was already a refresh
         if spec.key != "refresh":
@@ -300,13 +357,20 @@ class HameRelayCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             existing.cancel()
 
         async def _delayed_refresh() -> None:
-            await asyncio.sleep(1.5)
-            dev = self.devices.get(device_key)
-            family = self.families.get(device_key)
-            if dev and family:
-                for msg in family.messages:
-                    if msg.controls_availability:
-                        self.cloud_client.publish_command(dev, msg.poll_payload)
-                        break
+            try:
+                await asyncio.sleep(1.5)
+                dev = self.devices.get(device_key)
+                family = self.families.get(device_key)
+                if dev and family:
+                    for msg in family.messages:
+                        if msg.controls_availability:
+                            self.cloud_client.publish_command(dev, msg.poll_payload)
+                            break
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                _LOGGER.debug(
+                    "Follow-up refresh failed for %s", device_key, exc_info=True
+                )
 
         self._refresh_tasks[device_key] = self.hass.async_create_task(_delayed_refresh())

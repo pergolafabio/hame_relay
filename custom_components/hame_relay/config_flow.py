@@ -6,6 +6,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
@@ -28,7 +29,7 @@ from .const import (
     DEFAULT_POLLING_INTERVAL,
     DOMAIN,
 )
-from .hame_api import HameApi, HameApiError, HameAuthError
+from .hame_api import HameApi, HameApiError, HameAuthError, redact_secrets
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -57,7 +58,11 @@ class HameRelayConfigFlow(ConfigFlow, domain=DOMAIN):
                 devices = await api.fetch_devices(username, password)
             except HameAuthError:
                 errors["base"] = "invalid_auth"
-            except HameApiError:
+            except (HameApiError, aiohttp.ClientError, TimeoutError, OSError, ValueError) as err:
+                _LOGGER.warning(
+                    "Hame Cloud connection failed during setup: %s",
+                    redact_secrets(str(err)),
+                )
                 errors["base"] = "cannot_connect"
             except Exception:
                 _LOGGER.exception("Unexpected error during Hame Relay setup")
@@ -117,7 +122,11 @@ class HameRelayConfigFlow(ConfigFlow, domain=DOMAIN):
                 await api.fetch_device_token(username, password)
             except HameAuthError:
                 errors["base"] = "invalid_auth"
-            except HameApiError:
+            except (HameApiError, aiohttp.ClientError, TimeoutError, OSError, ValueError) as err:
+                _LOGGER.warning(
+                    "Hame Cloud connection failed during reauth: %s",
+                    redact_secrets(str(err)),
+                )
                 errors["base"] = "cannot_connect"
             except Exception:
                 _LOGGER.exception("Unexpected error during reauth")

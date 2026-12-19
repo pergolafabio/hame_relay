@@ -58,7 +58,12 @@ class HameRelayNumber(HameRelayEntity, NumberEntity):
     def native_value(self) -> float | None:
         """Return the current numeric value."""
         val = self._state_value
-        return None if val is None else float(val)
+        if val is None:
+            return None
+        try:
+            return float(val)
+        except (ValueError, TypeError):
+            return None
 
     async def async_set_native_value(self, value: float) -> None:
         """Set a new numeric value."""
