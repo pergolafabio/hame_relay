@@ -41,10 +41,12 @@ from .transforms import (
     map_values,
     max_values,
     min_values,
+    multiply,
     negate,
     negate_if_positive,
     not_equals_boolean,
     number,
+    pipe_value,
     round_value,
     sum_values,
     temperature,
@@ -176,8 +178,18 @@ def _all_keys_present(required: tuple[str, ...]) -> Callable[[dict[str, str]], b
     return lambda values: all(k in values for k in required)
 
 
+# Non-flash B2500 command overrides (matches hm2mqtt b2500Base.ts `noFlashCommands`)
+_B2500_NO_FLASH_CD: dict[int, int] = {
+    3: 17,  # CHARGING_MODE
+    4: 18,  # DISCHARGE_MODE
+    5: 19,  # DISCHARGE_DEPTH
+    7: 20,  # TIMED_DISCHARGE
+}
+
+
 def _b2500_cmd(cd: int, params: dict[str, Any], use_flash: bool = False) -> str:
-    prefix = f"cd={cd:02d}" if use_flash else f"cd={cd}"
+    actual_cd = cd if use_flash else _B2500_NO_FLASH_CD.get(cd, cd)
+    prefix = f"cd={actual_cd}"
     if not params:
         return prefix
     body = ",".join(f"{k}={v}" for k, v in params.items())
@@ -188,7 +200,7 @@ def _sync_time_payload(_val: Any, _state: dict[str, Any], _dtype: str) -> str:
     now = datetime.now(UTC)
     return (
         f"cd=8,yy={now.year},mm={now.month},rr={now.day},"
-        f"hh={now.hour},mn={now.minute},ss={now.second}"
+        f"hh={now.hour},mn={now.minute},ss={now.second},wy=0"
     )
 
 
@@ -272,8 +284,9 @@ _B2500_BASE_ENTITIES: tuple[EntitySpec, ...] = (
         max_value=100,
         step=1,
         command_builder=lambda val, state, _t: _b2500_cmd(
-            11, {"md": int(val)}, bool(state.get("use_flash_commands", False))
+            5, {"md": int(val)}, bool(state.get("use_flash_commands", False))
         ),
+        optimistic_update=lambda val, _s: {"discharge_depth": int(val)},
     ),
     EntitySpec(
         "button",
@@ -299,7 +312,7 @@ _B2500_BASE_ENTITIES: tuple[EntitySpec, ...] = (
         icon="mdi:delete-forever",
         entity_category="config",
         enabled_by_default=False,
-        command_builder=lambda _v, _s, _t: "cd=12",
+        command_builder=lambda _v, _s, _t: "cd=11",
     ),
 )
 
@@ -324,7 +337,7 @@ B2500_V1_FAMILY = DeviceFamily(
         ),
         MessageSpec(
             name="cell_data",
-            poll_payload="cd=15",
+            poll_payload="cd=13",
             is_message=lambda v: "c1" in v and "c2" in v,
             is_cell_data=True,
             fields=_B2500_CELL_FIELDS,
@@ -339,10 +352,11 @@ B2500_V1_FAMILY = DeviceFamily(
             entity_category="config",
             options=("pv2PassThrough", "chargeThenDischarge"),
             command_builder=lambda val, state, _t: _b2500_cmd(
-                2,
+                3,
                 {"md": 1 if val == "chargeThenDischarge" else 0},
                 bool(state.get("use_flash_commands", False)),
             ),
+            optimistic_update=lambda val, _s: {"charging_mode": str(val)},
         ),
         EntitySpec(
             "number",
@@ -355,8 +369,9 @@ B2500_V1_FAMILY = DeviceFamily(
             max_value=800,
             step=10,
             command_builder=lambda val, state, _t: _b2500_cmd(
-                3, {"md": int(val)}, bool(state.get("use_flash_commands", False))
+                6, {"md": int(val)}, bool(state.get("use_flash_commands", False))
             ),
+            optimistic_update=lambda val, _s: {"battery_output_threshold": int(val)},
         ),
         EntitySpec(
             "switch",
@@ -415,7 +430,7 @@ B2500_V2_FAMILY = DeviceFamily(
         ),
         MessageSpec(
             name="cell_data",
-            poll_payload="cd=15",
+            poll_payload="cd=13",
             is_message=lambda v: "c1" in v and "c2" in v,
             is_cell_data=True,
             fields=_B2500_CELL_FIELDS,
@@ -434,10 +449,11 @@ B2500_V2_FAMILY = DeviceFamily(
             entity_category="config",
             options=("chargeDischargeSimultaneously", "chargeThenDischarge"),
             command_builder=lambda val, state, _t: _b2500_cmd(
-                2,
+                3,
                 {"md": 1 if val == "chargeThenDischarge" else 0},
                 bool(state.get("use_flash_commands", False)),
             ),
+            optimistic_update=lambda val, _s: {"charging_mode": str(val)},
         ),
         EntitySpec(
             "switch",
@@ -445,7 +461,7 @@ B2500_V2_FAMILY = DeviceFamily(
             "Adaptive Mode",
             icon="mdi:auto-mode",
             command_builder=lambda on, state, _t: _b2500_cmd(
-                5, {"am": 1 if on else 0}, bool(state.get("use_flash_commands", False))
+                4, {"md": 1 if on else 0}, bool(state.get("use_flash_commands", False))
             ),
             optimistic_update=lambda on, _s: {"adaptive_mode": bool(on)},
         ),
@@ -454,7 +470,7 @@ B2500_V2_FAMILY = DeviceFamily(
             "surplus_feed_in",
             "Surplus Feed-in",
             icon="mdi:transmission-tower-export",
-            command_builder=lambda on, _s, _t: f"cd=17,fc={1 if on else 0}",
+            command_builder=lambda on, _s, _t: f"cd=31,touchuan_disa={0 if on else 1}",
             optimistic_update=lambda on, _s: {"surplus_feed_in": bool(on)},
         ),
         EntitySpec(
@@ -482,17 +498,38 @@ _VENUS_WORKING_MODE_MAP = {
 }
 
 _VENUS_WORKING_MODE_CMD = {
-    "automatic": "cd=2,md=1",
-    "manual": "cd=2,md=2",
+    "automatic": "cd=2,md=0",
+    "manual": "cd=2,md=1",
+    "trading": "cd=2,md=2",
     "ai": "cd=2,md=5,nl=1",
-    "trading": "cd=2,md=3",
+}
+
+_VENUS_WORKING_STATUS_MAP = {
+    "0": "sleep",
+    "1": "standby",
+    "2": "charging",
+    "3": "discharging",
+    "4": "backup",
+    "5": "upgrading",
+    "6": "bypass",
+}
+
+_VENUS_CT_STATUS_MAP = {
+    "0": "disconnected",
+    "1": "connected",
+    "2": "connecting",
 }
 
 _VENUS_BATTERY_STATUS_MAP = {
-    "0": "sleep",
+    "1": "notWorking",
+    "2": "charging",
+    "3": "discharging",
+}
+
+_JUPITER_BATTERY_STATUS_MAP = {
+    "0": "keep",
     "1": "charging",
     "2": "discharging",
-    "3": "standby",
 }
 
 VENUS_FAMILY = DeviceFamily(
@@ -506,30 +543,36 @@ VENUS_FAMILY = DeviceFamily(
             is_message=_all_keys_present(_VENUS_REQUIRED_KEYS),
             controls_availability=True,
             fields=(
-                FieldSpec("total_grid_input_energy", "tot_i", divide(100, 2), monotonic=True),
-                FieldSpec("total_grid_output_energy", "tot_o", divide(100, 2), monotonic=True),
-                FieldSpec("daily_charging_energy", "ele_d", divide(100, 2), monotonic=True),
-                FieldSpec("monthly_charging_energy", "ele_m", divide(100, 2), monotonic=True),
-                FieldSpec("daily_discharging_energy", "grd_d", divide(100, 2), monotonic=True),
-                FieldSpec("monthly_discharging_energy", "grd_m", divide(100, 2), monotonic=True),
-                FieldSpec("ac_power", "grd_o", number()),
-                FieldSpec("battery_power", "cel_p", number()),
-                FieldSpec("battery_percentage", "cel_c", in_range(0, 100)),
-                FieldSpec("battery_status", "cel_s", map_values(_VENUS_BATTERY_STATUS_MAP, "unknown")),
+                FieldSpec("total_charging_capacity", "tot_i", divide(100, 2), monotonic=True),
+                FieldSpec("total_discharge_capacity", "tot_o", divide(100, 2), monotonic=True),
+                FieldSpec("daily_charging_capacity", "ele_d", divide(100, 2), monotonic=True),
+                FieldSpec("monthly_charging_capacity", "ele_m", divide(100, 2), monotonic=True),
+                FieldSpec("daily_discharge_capacity", "grd_d", divide(100, 2), monotonic=True),
+                FieldSpec("monthly_discharge_capacity", "grd_m", divide(100, 2), monotonic=True),
+                FieldSpec("off_grid_power", "grd_f", number()),
+                FieldSpec("combined_power", "grd_o", number()),
+                FieldSpec("working_status", "grd_t", map_values(_VENUS_WORKING_STATUS_MAP, "unknown")),
+                FieldSpec("ct_status", "gct_s", map_values(_VENUS_CT_STATUS_MAP, "unknown")),
+                FieldSpec("battery_capacity", "cel_p", multiply(10)),
+                FieldSpec("battery_soc", "cel_c", in_range(0, 100)),
+                FieldSpec("battery_working_status", "cel_s", map_values(_VENUS_BATTERY_STATUS_MAP, "unknown")),
+                FieldSpec("battery_power", "bp", number()),
+                FieldSpec("grid_power", "gp", number()),
                 FieldSpec("working_mode", "wor_m", map_values(_VENUS_WORKING_MODE_MAP, "unknown")),
                 FieldSpec("auto_switch_working_mode", "cts_m", equals_boolean("1")),
                 FieldSpec("backup_enabled", "bac_u", equals_boolean("1")),
-                FieldSpec("led_enabled", "led_s", equals_boolean("1")),
-                FieldSpec("surplus_feed_in", "sur_f", equals_boolean("1")),
-                FieldSpec("local_api_enabled", "api_s", equals_boolean("1")),
+                FieldSpec("led_enabled", "led", equals_boolean("1")),
+                FieldSpec("surplus_feed_in", "fu", chain(pipe_value(0), equals_boolean("1"))),
+                FieldSpec("local_api_enabled", "api", equals_boolean("1")),
                 FieldSpec("bluetooth_advertising", "bl", equals_boolean("1")),
-                FieldSpec("peak_shaving", "pk_s", equals_boolean("1")),
+                FieldSpec("peak_shaving", "peak_status", equals_boolean("1")),
                 FieldSpec("max_charging_power", "mcp_w", number()),
                 FieldSpec("max_discharge_power", "mdp_w", number()),
-                FieldSpec("discharge_depth", "dod", in_range(30, 90)),
+                FieldSpec("depth_of_discharge", "dod", in_range(30, 90)),
                 FieldSpec("recharge_mode", "dchrg_t", map_values({"0": "singlePhase", "1": "threePhase"})),
-                FieldSpec("wifi_rssi", "wif_s", negate_if_positive()),
-                FieldSpec("wifi_ssid", "wifi_n", identity()),
+                FieldSpec("wifi_signal_strength", "wif_s", negate_if_positive()),
+                FieldSpec("wifi_name", "wifi_n", identity()),
+                FieldSpec("device_version", "dev_n", identity()),
                 FieldSpec("firmware_version", "dev_n", identity()),
                 FieldSpec("bms_version", "bms_v", identity()),
                 FieldSpec("pv1_power", "pv1", venus_pv_field("power")),
@@ -549,10 +592,10 @@ VENUS_FAMILY = DeviceFamily(
                 FieldSpec("bms_capacity", "b_cap", number()),
                 FieldSpec("bms_voltage", "b_vol", divide(100, 2)),
                 FieldSpec("bms_current", "b_cur", divide(10, 1)),
-                FieldSpec("bms_temperature", "b_tem", divide(10, 1)),
-                FieldSpec("cell_voltage_min", _VENUS_CELL_KEYS, min_values(scale=1000, ignore_zero=True)),
-                FieldSpec("cell_voltage_max", _VENUS_CELL_KEYS, max_values(scale=1000, ignore_zero=True)),
-                FieldSpec("cell_voltage_diff", _VENUS_CELL_KEYS, diff_values(scale=1000, ignore_zero=True)),
+                FieldSpec("bms_temperature", "b_tem", number()),
+                FieldSpec("min_cell_voltage", _VENUS_CELL_KEYS, min_values(ignore_zero=True)),
+                FieldSpec("max_cell_voltage", _VENUS_CELL_KEYS, max_values(ignore_zero=True)),
+                FieldSpec("cell_voltage_diff", _VENUS_CELL_KEYS, diff_values(ignore_zero=True)),
             ),
         ),
         MessageSpec(
@@ -569,31 +612,38 @@ VENUS_FAMILY = DeviceFamily(
         ),
     ),
     entities=(
-        EntitySpec("sensor", "battery_percentage", "Battery Percentage", "battery", "%", "measurement"),
-        EntitySpec("sensor", "battery_power", "Battery Power", "power", "W", "measurement"),
-        EntitySpec("sensor", "battery_status", "Battery Status", icon="mdi:battery-sync"),
-        EntitySpec("sensor", "ac_power", "AC Power", "power", "W", "measurement"),
-        EntitySpec("sensor", "daily_charging_energy", "Daily Charging Energy", "energy", "kWh", "total_increasing"),
-        EntitySpec("sensor", "monthly_charging_energy", "Monthly Charging Energy", "energy", "kWh", "total_increasing"),
-        EntitySpec("sensor", "daily_discharging_energy", "Daily Discharging Energy", "energy", "kWh", "total_increasing"),
-        EntitySpec("sensor", "monthly_discharging_energy", "Monthly Discharging Energy", "energy", "kWh", "total_increasing"),
-        EntitySpec("sensor", "total_grid_input_energy", "Total Grid Input Energy", "energy", "kWh", "total_increasing"),
-        EntitySpec("sensor", "total_grid_output_energy", "Total Grid Output Energy", "energy", "kWh", "total_increasing"),
-        EntitySpec("sensor", "pv1_power", "PV 1 Power", "power", "W", "measurement", enabled_by_default=False),
-        EntitySpec("sensor", "pv2_power", "PV 2 Power", "power", "W", "measurement", enabled_by_default=False),
-        EntitySpec("sensor", "pv3_power", "PV 3 Power", "power", "W", "measurement", enabled_by_default=False),
-        EntitySpec("sensor", "pv4_power", "PV 4 Power", "power", "W", "measurement", enabled_by_default=False),
-        EntitySpec("sensor", "bms_soh", "Battery Health", "battery", "%", "measurement", entity_category="diagnostic", enabled_by_default=False),
-        EntitySpec("sensor", "bms_voltage", "Battery Voltage", "voltage", "V", "measurement", entity_category="diagnostic", enabled_by_default=False),
-        EntitySpec("sensor", "bms_current", "Battery Current", "current", "A", "measurement", entity_category="diagnostic", enabled_by_default=False),
-        EntitySpec("sensor", "bms_temperature", "Battery Temperature", "temperature", "°C", "measurement", entity_category="diagnostic", enabled_by_default=False),
-        EntitySpec("sensor", "cell_voltage_min", "Min Cell Voltage", "voltage", "V", "measurement", entity_category="diagnostic", enabled_by_default=False),
-        EntitySpec("sensor", "cell_voltage_max", "Max Cell Voltage", "voltage", "V", "measurement", entity_category="diagnostic", enabled_by_default=False),
-        EntitySpec("sensor", "cell_voltage_diff", "Cell Voltage Difference", "voltage", "V", "measurement", entity_category="diagnostic", enabled_by_default=False),
-        EntitySpec("sensor", "wifi_rssi", "WiFi RSSI", "signal_strength", "dBm", "measurement", entity_category="diagnostic"),
-        EntitySpec("sensor", "wifi_ssid", "WiFi SSID", icon="mdi:wifi", entity_category="diagnostic", enabled_by_default=False),
+        EntitySpec("sensor", "battery_soc", "Battery State of Charge", "battery", "%", "measurement"),
+        EntitySpec("sensor", "battery_capacity", "Battery Capacity", "energy_storage", "Wh", "measurement"),
+        EntitySpec("sensor", "battery_working_status", "Battery Working Status", icon="mdi:battery-sync"),
+        EntitySpec("sensor", "working_status", "Working Status", icon="mdi:state-machine"),
+        EntitySpec("sensor", "combined_power", "Combined Power", "power", "W", "measurement"),
+        EntitySpec("sensor", "off_grid_power", "Off Grid Power", unit="VA", state_class="measurement"),
+        EntitySpec("sensor", "battery_power", "Battery Power", "power", "W", "measurement", enabled_by_default=False),
+        EntitySpec("sensor", "grid_power", "Grid Power", "power", "W", "measurement", enabled_by_default=False),
+        EntitySpec("sensor", "ct_status", "CT Status", icon="mdi:meter-electric"),
+        EntitySpec("sensor", "daily_charging_capacity", "Daily Charging Capacity", "energy", "kWh", "total_increasing"),
+        EntitySpec("sensor", "monthly_charging_capacity", "Monthly Charging Capacity", "energy", "kWh", "total_increasing"),
+        EntitySpec("sensor", "daily_discharge_capacity", "Daily Discharge Capacity", "energy", "kWh", "total_increasing"),
+        EntitySpec("sensor", "monthly_discharge_capacity", "Monthly Discharge Capacity", "energy", "kWh", "total_increasing"),
+        EntitySpec("sensor", "total_charging_capacity", "Total Charging Capacity", "energy", "kWh", "total_increasing"),
+        EntitySpec("sensor", "total_discharge_capacity", "Total Discharge Capacity", "energy", "kWh", "total_increasing"),
+        EntitySpec("sensor", "pv1_power", "PV1 Power", "power", "W", "measurement", enabled_by_default=False),
+        EntitySpec("sensor", "pv2_power", "PV2 Power", "power", "W", "measurement", enabled_by_default=False),
+        EntitySpec("sensor", "pv3_power", "PV3 Power", "power", "W", "measurement", enabled_by_default=False),
+        EntitySpec("sensor", "pv4_power", "PV4 Power", "power", "W", "measurement", enabled_by_default=False),
+        EntitySpec("sensor", "bms_soc", "BMS State of Charge", "battery", "%", "measurement", entity_category="diagnostic", enabled_by_default=False),
+        EntitySpec("sensor", "bms_soh", "BMS State of Health", unit="%", state_class="measurement", entity_category="diagnostic", enabled_by_default=False),
+        EntitySpec("sensor", "bms_voltage", "BMS Voltage", "voltage", "V", "measurement", entity_category="diagnostic", enabled_by_default=False),
+        EntitySpec("sensor", "bms_current", "BMS Current", "current", "A", "measurement", entity_category="diagnostic", enabled_by_default=False),
+        EntitySpec("sensor", "bms_temperature", "BMS Temperature", "temperature", "°C", "measurement", entity_category="diagnostic", enabled_by_default=False),
+        EntitySpec("sensor", "min_cell_voltage", "Min Cell Voltage", "voltage", "mV", "measurement", entity_category="diagnostic", enabled_by_default=False),
+        EntitySpec("sensor", "max_cell_voltage", "Max Cell Voltage", "voltage", "mV", "measurement", entity_category="diagnostic", enabled_by_default=False),
+        EntitySpec("sensor", "cell_voltage_diff", "Cell Voltage Difference", "voltage", "mV", "measurement", entity_category="diagnostic", enabled_by_default=False),
+        EntitySpec("sensor", "wifi_signal_strength", "WiFi Signal Strength", "signal_strength", "dBm", "measurement", entity_category="diagnostic"),
+        EntitySpec("sensor", "wifi_name", "WiFi Name", icon="mdi:wifi", entity_category="diagnostic", enabled_by_default=False),
         EntitySpec("sensor", "ip_address", "IP Address", icon="mdi:ip-network", entity_category="diagnostic"),
-        EntitySpec("sensor", "firmware_version", "Firmware Version", icon="mdi:chip", entity_category="diagnostic"),
+        EntitySpec("sensor", "device_version", "Device Version", icon="mdi:chip", entity_category="diagnostic"),
+        EntitySpec("sensor", "bms_version", "BMS Version", icon="mdi:information", entity_category="diagnostic", enabled_by_default=False),
         EntitySpec(
             "select",
             "working_mode",
@@ -601,6 +651,7 @@ VENUS_FAMILY = DeviceFamily(
             entity_category="config",
             options=("automatic", "manual", "ai"),
             command_builder=lambda val, _s, _t: _VENUS_WORKING_MODE_CMD.get(str(val)),
+            optimistic_update=lambda val, _s: {"working_mode": str(val)},
         ),
         EntitySpec(
             "select",
@@ -609,10 +660,11 @@ VENUS_FAMILY = DeviceFamily(
             entity_category="config",
             options=("singlePhase", "threePhase"),
             command_builder=lambda val, _s, _t: f"cd=18,dchrg={1 if val == 'threePhase' else 0}",
+            optimistic_update=lambda val, _s: {"recharge_mode": str(val)},
         ),
         EntitySpec(
             "number",
-            "discharge_depth",
+            "depth_of_discharge",
             "Depth of Discharge",
             unit="%",
             icon="mdi:battery-arrow-down",
@@ -620,7 +672,8 @@ VENUS_FAMILY = DeviceFamily(
             min_value=30,
             max_value=90,
             step=1,
-            command_builder=lambda val, _s, _t: f"cd=56,dod={int(val)}",
+            command_builder=lambda val, _s, _t: f"cd=56,dod={0 if int(val) == 88 else int(val)}",
+            optimistic_update=lambda val, _s: {"depth_of_discharge": int(val)},
         ),
         EntitySpec(
             "number",
@@ -633,6 +686,7 @@ VENUS_FAMILY = DeviceFamily(
             max_value=2500,
             step=10,
             command_builder=lambda val, _s, _t: f"cd=16,cp={int(val)}",
+            optimistic_update=lambda val, _s: {"max_charging_power": int(val)},
         ),
         EntitySpec(
             "number",
@@ -645,13 +699,14 @@ VENUS_FAMILY = DeviceFamily(
             max_value=2500,
             step=10,
             command_builder=lambda val, _s, _t: f"cd=17,dp={int(val)}",
+            optimistic_update=lambda val, _s: {"max_discharge_power": int(val)},
         ),
         EntitySpec(
             "switch",
             "backup_enabled",
-            "Backup Power (EPS)",
+            "Backup Power",
             icon="mdi:power-plug",
-            command_builder=lambda on, _s, _t: f"cd=11,en={1 if on else 0}",
+            command_builder=lambda on, _s, _t: f"cd=11,bc={1 if on else 0}",
             optimistic_update=lambda on, _s: {"backup_enabled": bool(on)},
         ),
         EntitySpec(
@@ -678,17 +733,17 @@ VENUS_FAMILY = DeviceFamily(
             icon="mdi:transmission-tower-export",
             entity_category="config",
             enabled_by_default=False,
-            command_builder=lambda on, _s, _t: f"cd=43,en={1 if on else 0}",
+            command_builder=lambda on, _s, _t: f"cd=43,full_d={1 if on else 0}",
             optimistic_update=lambda on, _s: {"surplus_feed_in": bool(on)},
         ),
         EntitySpec(
             "switch",
             "local_api_enabled",
-            "Local API",
+            "Local API Enabled",
             icon="mdi:api",
             entity_category="config",
             enabled_by_default=False,
-            command_builder=lambda on, _s, _t: f"cd=30,en={1 if on else 0}",
+            command_builder=lambda on, _s, _t: f"cd=30,api={1 if on else 0}",
             optimistic_update=lambda on, _s: {"local_api_enabled": bool(on)},
         ),
         EntitySpec(
@@ -734,7 +789,7 @@ VENUS_FAMILY = DeviceFamily(
             icon="mdi:delete-forever",
             entity_category="config",
             enabled_by_default=False,
-            command_builder=lambda _v, _s, _t: "cd=5",
+            command_builder=lambda _v, _s, _t: "cd=5,rs=2",
         ),
     ),
 )
@@ -745,14 +800,16 @@ VENUS_FAMILY = DeviceFamily(
 
 _VENUS_MINI_WORKING_MODES = {
     "0": "automatic",
-    "1": "manual",
-    "2": "ai",
+    "1": "ups",
+    "2": "manual",
+    "3": "ai",
 }
 
 _VENUS_MINI_WORKING_MODE_CMD = {
     "automatic": "cd=02,md=0",
-    "manual": "cd=02,md=1",
-    "ai": "cd=02,md=2",
+    "ups": "cd=02,md=1",
+    "manual": "cd=02,md=2",
+    "ai": "cd=02,md=3",
 }
 
 VENUS_MINI_FAMILY = DeviceFamily(
@@ -804,8 +861,9 @@ VENUS_MINI_FAMILY = DeviceFamily(
             "working_mode",
             "Working Mode",
             entity_category="config",
-            options=("automatic", "manual", "ai"),
+            options=("automatic", "ups", "manual", "ai"),
             command_builder=lambda val, _s, _t: _VENUS_MINI_WORKING_MODE_CMD.get(str(val)),
+            optimistic_update=lambda val, _s: {"working_mode": str(val)},
         ),
         EntitySpec(
             "number",
@@ -817,7 +875,8 @@ VENUS_MINI_FAMILY = DeviceFamily(
             min_value=30,
             max_value=90,
             step=1,
-            command_builder=lambda val, _s, _t: f"cd=44,dod={int(val)}",
+            command_builder=lambda val, _s, _t: f"cd=44,do={int(val)}",
+            optimistic_update=lambda val, _s: {"discharge_depth": int(val)},
         ),
         EntitySpec(
             "switch",
@@ -825,7 +884,7 @@ VENUS_MINI_FAMILY = DeviceFamily(
             "Status LED",
             icon="mdi:led-on",
             entity_category="config",
-            command_builder=lambda on, _s, _t: f"cd=56,led={1 if on else 0}",
+            command_builder=lambda on, _s, _t: f"cd=56,led={0 if on else 1}",
             optimistic_update=lambda on, _s: {"led_enabled": bool(on)},
         ),
         EntitySpec(
@@ -834,7 +893,7 @@ VENUS_MINI_FAMILY = DeviceFamily(
             "Bluetooth Advertising",
             icon="mdi:bluetooth",
             entity_category="config",
-            command_builder=lambda on, _s, _t: f"cd=43,adv={1 if on else 0}",
+            command_builder=lambda on, _s, _t: f"cd=55,adv={2 if on else 1}",
             optimistic_update=lambda on, _s: {"bluetooth_advertising": bool(on)},
         ),
         EntitySpec(
@@ -861,7 +920,7 @@ _JUPITER_WORKING_MODE_MAP = {
 _JUPITER_WORKING_MODE_CMD = {
     "automatic": "cd=2,md=1",
     "manual": "cd=2,md=2",
-    "ai": "cd=2,md=5",
+    "ai": "cd=2,md=5,nl=1",
 }
 
 JUPITER_FAMILY = DeviceFamily(
@@ -892,7 +951,7 @@ JUPITER_FAMILY = DeviceFamily(
                 FieldSpec("grid_output_power", "grd_o", number()),
                 FieldSpec("battery_power", "cel_p", number()),
                 FieldSpec("battery_percentage", "cel_c", in_range(0, 100)),
-                FieldSpec("battery_status", "cel_s", map_values(_VENUS_BATTERY_STATUS_MAP, "unknown")),
+                FieldSpec("battery_status", "cel_s", map_values(_JUPITER_BATTERY_STATUS_MAP, "unknown")),
                 FieldSpec("working_mode", "wor_m", map_values(_JUPITER_WORKING_MODE_MAP, "unknown")),
                 FieldSpec("discharge_depth", "dod", in_range(30, 90)),
                 FieldSpec("surplus_feed_in", "ful_d", equals_boolean("1")),
@@ -964,6 +1023,7 @@ JUPITER_FAMILY = DeviceFamily(
             entity_category="config",
             options=("automatic", "manual", "ai"),
             command_builder=lambda val, _s, _t: _JUPITER_WORKING_MODE_CMD.get(str(val)),
+            optimistic_update=lambda val, _s: {"working_mode": str(val)},
         ),
         EntitySpec(
             "number",
@@ -976,6 +1036,7 @@ JUPITER_FAMILY = DeviceFamily(
             max_value=90,
             step=1,
             command_builder=lambda val, _s, _t: f"cd=56,dod={int(val)}",
+            optimistic_update=lambda val, _s: {"discharge_depth": int(val)},
         ),
         EntitySpec(
             "switch",
@@ -983,7 +1044,7 @@ JUPITER_FAMILY = DeviceFamily(
             "Surplus Feed-in",
             icon="mdi:transmission-tower-export",
             entity_category="config",
-            command_builder=lambda on, _s, _t: f"cd=13,ful={1 if on else 0}",
+            command_builder=lambda on, _s, _t: f"cd=13,full_d={1 if on else 0}",
             optimistic_update=lambda on, _s: {"surplus_feed_in": bool(on)},
         ),
         EntitySpec(
@@ -1011,7 +1072,7 @@ JUPITER_FAMILY = DeviceFamily(
             icon="mdi:delete-forever",
             entity_category="config",
             enabled_by_default=False,
-            command_builder=lambda _v, _s, _t: "cd=5",
+            command_builder=lambda _v, _s, _t: "cd=5,rs=2",
         ),
     ),
 )
@@ -1333,7 +1394,8 @@ HMI_FAMILY = DeviceFamily(
             min_value=100,
             max_value=2000,
             step=10,
-            command_builder=lambda val, _s, _t: f"cd=8,p={int(val)}",
+            command_builder=lambda val, _s, _t: f"cd=8,p1={int(val)}",
+            optimistic_update=lambda val, _s: {"max_output_power": int(val)},
         ),
         EntitySpec(
             "switch",
@@ -1342,7 +1404,7 @@ HMI_FAMILY = DeviceFamily(
             icon="mdi:transmission-tower-off",
             entity_category="config",
             enabled_by_default=False,
-            command_builder=lambda on, _s, _t: f"cd=22,ban={1 if on else 0}",
+            command_builder=lambda on, _s, _t: f"cd=22,p1={1 if on else 0}",
             optimistic_update=lambda on, _s: {"grid_connection_ban": bool(on)},
         ),
         EntitySpec(

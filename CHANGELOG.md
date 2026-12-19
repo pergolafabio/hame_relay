@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-beta.3] - 2026-12-19
+
+### Fixed
+- **Full command audit across all 8 device families** against upstream `tomquist/hm2mqtt`:
+  - **Venus (`HMG`/`VNSE3`/`VNSA`/`VNSD`):** Fixed `working_mode` (`automatic`=`cd=2,md=0`, `manual`=`cd=2,md=1`, `trading`=`cd=2,md=2`, `ai`=`cd=2,md=5,nl=1`), `backup_enabled` (`bc=`), `surplus_feed_in` (`full_d=`), `local_api_enabled` (`api=`), `depth_of_discharge` (`88%`→`dod=0`), and safe `factory_reset` (`cd=5,rs=2`).
+  - **B2500 V1 & V2/V3:** Fixed non-flash command code mapping (`noFlashCommands`), `discharge_depth` (`cd=19,md=` instead of `cd=11`), `charging_mode` (`cd=17`), `adaptive_mode` (`cd=18`), `battery_output_threshold` (`cd=6`), `surplus_feed_in` (`cd=31,touchuan_disa=0|1`), `factory_reset` (`cd=11`), cell data poll (`cd=13`), and `sync_time` (`wy=0`).
+  - **Venus E Mini:** Added `ups` working mode (`0..3`), fixed `discharge_depth` (`do=`), inverted `led_enabled` (`led=0|1`), and fixed `bluetooth_advertising` (`cd=55,adv=2|1`).
+  - **Jupiter:** Fixed AI mode (`nl=1`), `surplus_feed_in` (`full_d=`), `factory_reset` (`cd=5,rs=2`), and separate `cel_s` battery status map (`0=keep, 1=charging, 2=discharging`).
+  - **HMI Micro Inverter:** Fixed `max_output_power` (`cd=8,p1=`) and `grid_connection_ban` (`cd=22,p1=`).
+- **Venus telemetry & entity alignment** to match `tomquist/hm2mqtt` verbatim:
+  - Fixed `cel_p` (now **Battery Capacity** = `cel_p * 10` Wh instead of Battery Power W), `cel_s` (**Battery Working Status**: `1=notWorking, 2=charging, 3=discharging`), `led`, `fu` (surplus feed-in), `api`, `peak_status`, and unscaled `b_tem`.
+  - Added **Working Status** (`grd_t`), **Off Grid Power** (`grd_f`), **CT Status** (`gct_s`), **Battery Power** (`bp`), **Grid Power** (`gp`), **BMS State of Charge**, and **BMS Version**, and matched all Venus entity names/IDs to `hm2mqtt`.
+
 ## [0.1.0-beta.2] - 2026-12-19
 
 ### Fixed
