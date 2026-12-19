@@ -48,7 +48,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     certs_dirs = _resolve_certs_dirs(hass, entry)
     try:
         brokers = await hass.async_add_executor_job(
-            load_brokers, brokers_json, certs_dirs
+            lambda: load_brokers(
+                brokers_json, certs_dirs, quiet=ENABLE_GHCR_CERT_FETCH
+            )
         )
     except BrokerConfigError as err:
         raise ConfigEntryNotReady(str(err)) from err

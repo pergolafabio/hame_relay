@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-beta.2] - 2026-12-19
+
+### Fixed
+- Always default Hame/Marstek cloud mTLS connections to port `8883` even when broker URLs use the `mqtt://` scheme without an explicit port (fixes devices staying unavailable after setup).
+- Wired `paho-mqtt` `on_log` callback so MQTT/TLS errors are surfaced in Home Assistant logs instead of failing silently.
+- Suppressed noisy pre-fetch "Broker not configured" warnings during initial first-time setup before automatic GHCR credential provisioning runs.
+
 ## [0.1.0-beta.1] - 2026-12-19
 
 ### Added

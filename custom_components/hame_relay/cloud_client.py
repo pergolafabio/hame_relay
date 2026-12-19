@@ -83,6 +83,8 @@ def _resolve_at_value(raw_value: str, search_dirs: list[Path]) -> str:
 def load_brokers(
     brokers_json_path: Path,
     extra_certs_dirs: list[Path] | None = None,
+    *,
+    quiet: bool = False,
 ) -> dict[str, BrokerConfig]:
     """Load and resolve broker configurations from brokers.json + certs directories."""
     if not brokers_json_path.is_file():
@@ -111,7 +113,10 @@ def load_brokers(
             if entry.get("topic_encryption_key"):
                 enc_key = _resolve_at_value(entry["topic_encryption_key"], search_dirs)
         except BrokerConfigError as err:
-            _LOGGER.warning("Broker '%s' is not configured: %s", broker_id, err)
+            if quiet:
+                _LOGGER.debug("Broker '%s' is not configured yet: %s", broker_id, err)
+            else:
+                _LOGGER.warning("Broker '%s' is not configured: %s", broker_id, err)
             continue
 
         if not url or not ca_pem or not cert_pem or not key_pem:
@@ -236,7 +241,9 @@ class _BrokerConnection:
         host = parsed.hostname
         if not host:
             raise BrokerConfigError(f"Invalid broker URL for {self._broker.broker_id}")
-        port = parsed.port or (8883 if parsed.scheme in ("mqtts", "ssl", "tls") else 1883)
+        # Hame/Marstek cloud URLs may use `mqtt://` without an explicit port,
+        # matching hame-relay which always overrides protocol to `mqtts` (port 8883).
+        port = parsed.port or 8883
 
         self._temp_dir = tempfile.TemporaryDirectory(prefix="hame_relay_tls_")
         try:
@@ -263,6 +270,7 @@ class _BrokerConnection:
             client.on_connect = self._handle_connect
             client.on_disconnect = self._handle_disconnect
             client.on_message = self._handle_message
+            client.on_log = self._handle_paho_log
 
             self._client = client
             _LOGGER.info(
@@ -281,6 +289,14 @@ class _BrokerConnection:
             raise BrokerConfigError(
                 f"[{self._broker.broker_id}] Failed to initialize mTLS client: {err}"
             ) from err
+
+    def _handle_paho_log(self, client, userdata, level: int, buf: str) -> None:
+        if level == mqtt.MQTT_LOG_ERR:
+            _LOGGER.error("[%s] MQTT client error: %s", self._broker.broker_id, buf)
+        elif level == mqtt.MQTT_LOG_WARNING:
+            _LOGGER.warning("[%s] MQTT client warning: %s", self._broker.broker_id, buf)
+        else:
+            _LOGGER.debug("[%s] MQTT: %s", self._broker.broker_id, buf)
 
     def _notify_connection_change(self, connected: bool) -> None:
         if self._on_connection_change is not None:
