@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "hame_relay"
 NAME = "Hame Relay (Direct Cloud)"
-VERSION = "0.1.0-beta.3"
+VERSION = "0.1.0-beta.4"
 
 PLATFORMS = [
     "sensor",

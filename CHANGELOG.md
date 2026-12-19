@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-beta.4] - 2026-12-19
+
+### Added
+- Wired optional GHCR OCI certificate fetcher (`cert_fetcher.py`) behind `ENABLE_GHCR_CERT_FETCH = False` (disabled by default while release-zip bundling remains active).
+- Immediate entity availability refresh when cloud broker connections connect or disconnect.
+- Clear online/offline transition logging and startup connection timeout warnings.
+
+### Fixed
+- Catch network/timeout/OS errors in setup and config/reauth flows (`ConfigEntryNotReady` / `cannot_connect`) with secret redaction and clean coordinator shutdown on partial setup failure.
+- Fixed startup off-by-one missed-poll counter increment before the first device reply.
+- Prevented optimistic updates and raised `HomeAssistantError` when a control command cannot be published to a disconnected cloud broker.
+- Wrapped malformed `brokers.json`, invalid encryption keys, and invalid PEM files in `BrokerConfigError` with temporary directory cleanup.
+- Fixed diagnostics key collision when multiple devices share the same device type.
+- Guarded against non-object JSON responses from Hame Cloud API and non-numeric values in `HameRelayNumber`.
+
 ## [0.1.0-beta.3] - 2026-12-18
 
 ### Fixed

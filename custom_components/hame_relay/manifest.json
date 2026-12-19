@@ -10,5 +10,5 @@
   "issue_tracker": "https://github.com/pergolafabio/hame_relay/issues",
   "loggers": ["custom_components.hame_relay"],
   "requirements": ["paho-mqtt>=2.0.0"],
-  "version": "0.1.0-beta.3"
+  "version": "0.1.0-beta.4"
 }
