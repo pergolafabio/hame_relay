@@ -34,6 +34,23 @@ DEFAULT_POLL_CELL_DATA = False
 DEFAULT_BROKER_ID = "hame-2024"
 DEFAULT_CERTS_SUBDIR = "hame_relay/certs"
 
+# Certificate delivery mode:
+#   Option 1 (default, ENABLE_GHCR_CERT_FETCH = False):
+#     - Certs are injected from the 8 GitHub Actions Secrets into hame_relay.zip
+#       at release time (.github/workflows/release.yml) or placed manually in
+#       <ha_config>/hame_relay/certs/.
+#   Option 2 (ENABLE_GHCR_CERT_FETCH = True):
+#     - If no local or bundled certs are found on setup, the integration
+#       automatically downloads /app/certs/* from ghcr.io/tomquist/hame-relay
+#       into <ha_config>/hame_relay/certs/ via the OCI HTTP API (no Docker needed).
+#     - To switch fully to Option 2: set ENABLE_GHCR_CERT_FETCH = True, remove
+#       the secret-injection step from .github/workflows/release.yml (or disable
+#       zip_release in hacs.json), and update test_ghcr_cert_fetch_disabled_by_default.
+#     - Note: Local/bundled certs always take priority and skip the network fetch.
+ENABLE_GHCR_CERT_FETCH = False
+GHCR_CERT_IMAGE_REPO = "tomquist/hame-relay"
+GHCR_CERT_IMAGE_TAG = "latest"
+
 # Cloud broker quotas (measured against Hame/Marstek live endpoints in hame-relay)
 MAX_TOPICS_PER_SUBSCRIBE = 8
 MAX_SUBSCRIPTIONS_PER_CONNECTION = 50

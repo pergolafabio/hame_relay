@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .cert_fetcher import CertFetchError, async_fetch_certs_from_ghcr
 from .cloud_client import BrokerConfigError, load_brokers
 from .const import (
     CONF_CERTS_DIR,
@@ -17,6 +18,7 @@ from .const import (
     CONF_USERNAME,
     DEFAULT_CERTS_SUBDIR,
     DOMAIN,
+    ENABLE_GHCR_CERT_FETCH,
     PLATFORMS,
 )
 from .coordinator import HameRelayCoordinator
@@ -50,13 +52,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except BrokerConfigError as err:
         raise ConfigEntryNotReady(str(err)) from err
 
+    session = async_get_clientsession(hass)
+
+    if not brokers and ENABLE_GHCR_CERT_FETCH:
+        target_certs_dir = Path(hass.config.path(DEFAULT_CERTS_SUBDIR))
+        try:
+            await async_fetch_certs_from_ghcr(
+                session,
+                target_certs_dir,
+                run_in_executor=hass.async_add_executor_job,
+            )
+            brokers = await hass.async_add_executor_job(
+                load_brokers, brokers_json, certs_dirs
+            )
+        except (CertFetchError, BrokerConfigError) as err:
+            raise ConfigEntryNotReady(
+                f"Failed to auto-fetch Hame cloud certificates: {err}"
+            ) from err
+
     if not brokers:
         raise ConfigEntryNotReady(
             "No Hame cloud broker certificates found. Place your Hame cloud certs in "
             f"'{hass.config.path(DEFAULT_CERTS_SUBDIR)}' (see README)."
         )
 
-    session = async_get_clientsession(hass)
     api = HameApi(session)
     try:
         devices = await api.fetch_devices(username, password)
