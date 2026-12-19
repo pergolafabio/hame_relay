@@ -1,10 +1,10 @@
-"""Optional OCI registry certificate fetcher for Hame Relay.
+"""OCI registry certificate fetcher for Hame Relay.
 
 Fetches `/app/certs/*` from a public `ghcr.io` container image using only the
 standard OCI Distribution HTTP API and Python's `tarfile` (no Docker required).
 
-This module is wired into integration setup behind `ENABLE_GHCR_CERT_FETCH`
-(disabled by default while Option 1 release-zip bundling is active).
+Enabled by default via `ENABLE_GHCR_CERT_FETCH` (Option 3) whenever no local or
+bundled certificates exist yet.
 """
 
 from __future__ import annotations

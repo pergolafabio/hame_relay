@@ -57,27 +57,6 @@ flowchart LR
 
 ---
 
-## Cloud Certificates
-
-- **HACS / GitHub Release installs (Recommended):** Ready to use out of the box — `hame_relay.zip` bundles the required cloud connection files automatically at release time (injected from GitHub Actions Secrets, never committed to Git).
-- **Manual / source installs:** Place your certificate files in `<ha_config>/hame_relay/certs/` (persists across updates) or specify a custom folder in the integration's **Options**:
-
-```text
-<ha_config>/hame_relay/certs/
-├── ca.crt
-├── hame-2024-url
-├── hame-2024.crt
-├── hame-2024.key
-├── hame-2025-url
-├── hame-2025.crt
-├── hame-2025.key
-└── hame-2025-topic-encryption-key
-```
-
-*(You only need the files for the broker generation(s) your devices use: `hame-2024` and/or `hame-2025`.)*
-
----
-
 ## Configuration
 
 1. In Home Assistant, go to **Settings → Devices & Services → Add Integration**.
@@ -85,7 +64,7 @@ flowchart LR
 3. Enter your **Hame / Marstek Account Email** and **Password**.
    > **Tip:** Just like with `hame-relay`, it is recommended to share your devices with a secondary Marstek account and use that account here so your primary mobile app session is not logged out.
 4. Choose your preferred **Polling Interval** (default: `60s`) and whether to enable **Cell / BMS Data** polling.
-5. Click **Submit** — all devices in your account are automatically discovered and created with native entities!
+5. Click **Submit** — cloud connection credentials are provisioned automatically on first setup, and all devices in your account are discovered with native entities!
 
 ### Options
 
@@ -93,7 +72,7 @@ Click **Configure** on the integration card at any time to adjust:
 - **Polling interval** (`10`–`3600` seconds)
 - **Consecutive missed polls before marking offline** (default: `3`)
 - **Poll individual battery cell / BMS data** (`true`/`false`)
-- **Custom certificates directory** (optional override)
+- **Custom certificates directory** (optional local override)
 
 ---
 

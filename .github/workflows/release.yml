@@ -1,39 +1,55 @@
-name: Build & Attach HACS Release Zip
+name: Publish Cloud Certs Image (GHCR)
 
 on:
+  workflow_dispatch:
   release:
-    types: [published, prereleased]
+    types: [published]
 
 permissions:
-  contents: write
+  contents: read
+  packages: write
 
 jobs:
-  build-release-zip:
-    name: Build hame_relay.zip
+  publish-certs-image:
+    name: Build & Push ghcr.io/${{ github.repository_owner }}/hame-relay-certs
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-
-      - name: Inject cloud certificates from repository secrets
+      - name: Prepare certs directory from repository secrets
         shell: bash
         run: |
-          mkdir -p custom_components/hame_relay/certs
-          printf '%s' "${{ secrets.CA_CERTIFICATE }}" > custom_components/hame_relay/certs/ca.crt
-          printf '%s' "${{ secrets.CLIENT_CERTIFICATE_2024 }}" > custom_components/hame_relay/certs/hame-2024.crt
-          printf '%s' "${{ secrets.CLIENT_KEY_2024 }}" > custom_components/hame_relay/certs/hame-2024.key
-          printf '%s' "${{ secrets.HAME_2024_URL }}" > custom_components/hame_relay/certs/hame-2024-url
-          printf '%s' "${{ secrets.CLIENT_CERTIFICATE_2025 }}" > custom_components/hame_relay/certs/hame-2025.crt
-          printf '%s' "${{ secrets.CLIENT_KEY_2025 }}" > custom_components/hame_relay/certs/hame-2025.key
-          printf '%s' "${{ secrets.HAME_2025_URL }}" > custom_components/hame_relay/certs/hame-2025-url
-          printf '%s' "${{ secrets.TOPIC_ENCRYPTION_KEY_2025 }}" > custom_components/hame_relay/certs/hame-2025-topic-encryption-key
+          mkdir -p build/certs
+          printf '%s' "${{ secrets.CA_CERTIFICATE }}" > build/certs/ca.crt
+          printf '%s' "${{ secrets.CLIENT_CERTIFICATE_2024 }}" > build/certs/hame-2024.crt
+          printf '%s' "${{ secrets.CLIENT_KEY_2024 }}" > build/certs/hame-2024.key
+          printf '%s' "${{ secrets.HAME_2024_URL }}" > build/certs/hame-2024-url
+          printf '%s' "${{ secrets.CLIENT_CERTIFICATE_2025 }}" > build/certs/hame-2025.crt
+          printf '%s' "${{ secrets.CLIENT_KEY_2025 }}" > build/certs/hame-2025.key
+          printf '%s' "${{ secrets.HAME_2025_URL }}" > build/certs/hame-2025-url
+          printf '%s' "${{ secrets.TOPIC_ENCRYPTION_KEY_2025 }}" > build/certs/hame-2025-topic-encryption-key
 
-      - name: Package HACS zip_release archive
+          for f in build/certs/*; do
+            if [ ! -s "$f" ]; then
+              echo "::error::Secret for $(basename "$f") is empty or not configured!"
+              exit 1
+            fi
+          done
+
+          cat <<'EOF' > build/Dockerfile
+          FROM scratch
+          COPY certs/ /app/certs/
+          EOF
+
+      - name: Log in to GitHub Container Registry
         shell: bash
-        run: |
-          (cd custom_components/hame_relay && zip -r ../../hame_relay.zip .)
-
-      - name: Upload hame_relay.zip to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${{ github.event.release.tag_name }}" hame_relay.zip --clobber
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and push tiny OCI certs image
+        shell: bash
+        run: |
+          OWNER_LOWER="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${OWNER_LOWER}/hame-relay-certs:latest"
+          docker build -t "$IMAGE" build
+          docker push "$IMAGE"

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "hame_relay"
 NAME = "Hame Relay (Direct Cloud)"
-VERSION = "0.1.0-beta.4"
+VERSION = "0.1.0-beta.1"
 
 PLATFORMS = [
     "sensor",
@@ -35,20 +35,20 @@ DEFAULT_BROKER_ID = "hame-2024"
 DEFAULT_CERTS_SUBDIR = "hame_relay/certs"
 
 # Certificate delivery mode:
-#   Option 1 (default, ENABLE_GHCR_CERT_FETCH = False):
-#     - Certs are injected from the 8 GitHub Actions Secrets into hame_relay.zip
-#       at release time (.github/workflows/release.yml) or placed manually in
-#       <ha_config>/hame_relay/certs/.
-#   Option 2 (ENABLE_GHCR_CERT_FETCH = True):
-#     - If no local or bundled certs are found on setup, the integration
-#       automatically downloads /app/certs/* from ghcr.io/tomquist/hame-relay
-#       into <ha_config>/hame_relay/certs/ via the OCI HTTP API (no Docker needed).
-#     - To switch fully to Option 2: set ENABLE_GHCR_CERT_FETCH = True, remove
-#       the secret-injection step from .github/workflows/release.yml (or disable
-#       zip_release in hacs.json), and update test_ghcr_cert_fetch_disabled_by_default.
-#     - Note: Local/bundled certs always take priority and skip the network fetch.
-ENABLE_GHCR_CERT_FETCH = False
-GHCR_CERT_IMAGE_REPO = "tomquist/hame-relay"
+#   Option 3 (default, ENABLE_GHCR_CERT_FETCH = True):
+#     - On first setup (when no local/bundled certs exist), the integration
+#       fetches /app/certs/* from GHCR_CERT_IMAGE_REPO into
+#       <ha_config>/hame_relay/certs/ via the OCI HTTP API (no Docker needed).
+#     - By default this points to our own tiny `FROM scratch` GHCR package
+#       built from GitHub Actions Secrets (.github/workflows/release.yml).
+#   Option 2:
+#     - Point GHCR_CERT_IMAGE_REPO to "tomquist/hame-relay" instead.
+#   Option 1 (ENABLE_GHCR_CERT_FETCH = False):
+#     - Disable auto-fetch and supply certs locally in <ha_config>/hame_relay/certs/
+#       or bundle them directly into custom_components/hame_relay/certs/.
+#   Note: Local/bundled certs always take priority and skip the network fetch.
+ENABLE_GHCR_CERT_FETCH = True
+GHCR_CERT_IMAGE_REPO = "pergolafabio/hame-relay-certs"
 GHCR_CERT_IMAGE_TAG = "latest"
 
 # Cloud broker quotas (measured against Hame/Marstek live endpoints in hame-relay)

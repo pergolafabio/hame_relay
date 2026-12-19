@@ -247,4 +247,4 @@ def test_json_metadata_files_are_valid_and_synced():
     assert manifest["domain"] == "hame_relay"
     assert strings == en
     assert "hame-2024" in brokers and "hame-2025" in brokers
-    assert hacs["zip_release"] is True
+    assert hacs.get("zip_release") is not True

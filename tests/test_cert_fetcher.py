@@ -68,8 +68,10 @@ class _FakeSession:
         return self._routes[url]
 
 
-def test_ghcr_cert_fetch_disabled_by_default():
-    assert const.ENABLE_GHCR_CERT_FETCH is False
+def test_ghcr_cert_fetch_enabled_by_default():
+    assert const.ENABLE_GHCR_CERT_FETCH is True
+    assert const.GHCR_CERT_IMAGE_REPO == "pergolafabio/hame-relay-certs"
+    assert const.GHCR_CERT_IMAGE_TAG == "latest"
 
 
 def test_extract_certs_from_layer(tmp_path: Path):
@@ -134,7 +136,9 @@ def test_async_fetch_certs_from_ghcr_skips_large_layers(tmp_path: Path):
 
     session = _FakeSession(routes)
     extracted = asyncio.run(
-        cert_fetcher.async_fetch_certs_from_ghcr(session, tmp_path)
+        cert_fetcher.async_fetch_certs_from_ghcr(
+            session, tmp_path, repo="tomquist/hame-relay"
+        )
     )
 
     assert set(extracted) == {"ca.crt", "hame-2024-url"}
@@ -147,16 +151,43 @@ def test_async_fetch_certs_from_ghcr_skips_large_layers(tmp_path: Path):
     )
 
 
+def test_async_fetch_certs_from_single_arch_scratch_image(tmp_path: Path):
+    cert_layer = _make_tar_gz(
+        {
+            "app/certs/ca.crt": b"CA_SCRATCH",
+            "app/certs/hame-2025.crt": b"CERT25_SCRATCH",
+        }
+    )
+    routes = {
+        "https://ghcr.io/token": _FakeResponse(json_data={"token": "anon-tok"}),
+        "https://ghcr.io/v2/pergolafabio/hame-relay-certs/manifests/latest": _FakeResponse(
+            json_data={
+                "layers": [{"digest": "sha256:scratchlayer", "size": len(cert_layer)}]
+            }
+        ),
+        "https://ghcr.io/v2/pergolafabio/hame-relay-certs/blobs/sha256:scratchlayer": _FakeResponse(
+            raw_bytes=cert_layer
+        ),
+    }
+
+    session = _FakeSession(routes)
+    extracted = asyncio.run(
+        cert_fetcher.async_fetch_certs_from_ghcr(session, tmp_path)
+    )
+    assert set(extracted) == {"ca.crt", "hame-2025.crt"}
+    assert (tmp_path / "ca.crt").read_bytes() == b"CA_SCRATCH"
+
+
 def test_async_fetch_certs_from_ghcr_raises_when_missing(tmp_path: Path):
     empty_layer = _make_tar_gz({"app/other.txt": b"nothing"})
     routes = {
         "https://ghcr.io/token": _FakeResponse(json_data={"token": "anon-tok"}),
-        "https://ghcr.io/v2/tomquist/hame-relay/manifests/latest": _FakeResponse(
+        "https://ghcr.io/v2/pergolafabio/hame-relay-certs/manifests/latest": _FakeResponse(
             json_data={
                 "layers": [{"digest": "sha256:onlylayer", "size": len(empty_layer)}]
             }
         ),
-        "https://ghcr.io/v2/tomquist/hame-relay/blobs/sha256:onlylayer": _FakeResponse(
+        "https://ghcr.io/v2/pergolafabio/hame-relay-certs/blobs/sha256:onlylayer": _FakeResponse(
             raw_bytes=empty_layer
         ),
     }
